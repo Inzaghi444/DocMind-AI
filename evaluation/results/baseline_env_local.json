@@ -1,0 +1,17 @@
+{
+  "timestamp": "2026-12-28T00:57:52.040059",
+  "environment": "windows_vscode_venv",
+  "model": "qwen2.5:3b-instruct-q4_K_M",
+  "num_ctx": 4096,
+  "concurrency": 1,
+  "latencies_sec": [
+    94.602,
+    7.552,
+    0.604,
+    0.706,
+    0.71
+  ],
+  "median_sec": 0.71,
+  "p95_sec": 77.192,
+  "sample_answer": "RAG (uji 1) memberikan gambaran yang cepat tentang tingkat keamanan suatu proyek atau sistem."
+}
