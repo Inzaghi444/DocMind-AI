@@ -213,5 +213,25 @@ class GenerateOllamaTest(unittest.TestCase):
                 self.chain._generate_ollama("prompt")
 
 
+class ListOllamaModelsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.chain = DocMindRAGChain(retriever=FakeRetriever([]))  # type: ignore[arg-type]
+
+    def test_parses_tags_and_skips_invalid_entries(self) -> None:
+        body = json.dumps(
+            {"models": [{"name": "qwen2.5:3b"}, {"model": "tanpa-nama"}, "aneh"]}
+        ).encode("utf-8")
+        with patch.object(rag_module, "urlopen", return_value=FakeResponse(body)):
+            self.assertEqual(self.chain.list_ollama_models(), ["qwen2.5:3b"])
+
+    def test_returns_empty_list_when_ollama_unreachable(self) -> None:
+        with patch.object(rag_module, "urlopen", side_effect=URLError("refused")):
+            self.assertEqual(self.chain.list_ollama_models(), [])
+
+    def test_returns_empty_list_on_invalid_json(self) -> None:
+        with patch.object(rag_module, "urlopen", return_value=FakeResponse(b"bukan json")):
+            self.assertEqual(self.chain.list_ollama_models(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

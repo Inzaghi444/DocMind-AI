@@ -9,7 +9,7 @@ Asisten tanya-jawab dokumen lokal berbasis RAG (Retrieval-Augmented Generation) 
 - `src/embeddings/embedding_model.py` — SentenceTransformer `intfloat/multilingual-e5-small` (prefix `query:`/`passage:`)
 - `src/retrieval/retriever.py` — Chroma persistent (`storage/chroma`), cosine, lock untuk akses paralel
 - `src/generation/rag_chain.py` — prompt + panggilan Ollama + sitasi, error terketik
-- `backend/` — FastAPI (`/health`, `/ingest`, `/ask`, `/documents/{document_id}`)
+- `backend/` — FastAPI (`/health`, `/ingest`, `/ask`, `/documents/{document_id}`, `/v1/models`)
 - `frontend/` — Next.js 16 (App Router, Tailwind v4)
 - `evaluation/` — harness evaluasi + pertanyaan uji
 - `tests/` — unit test (`python -m unittest discover -s tests`)
@@ -53,6 +53,7 @@ Buka `http://localhost:3000`.
 | Method | Path | Keterangan |
 | --- | --- | --- |
 | GET | `/health` | Status, model, jumlah chunk di Chroma, serta `ollama: { reachable, model_available }` |
+| GET | `/v1/models` | Alias kompatibel OpenAI: daftar model Ollama (`{ object: "list", data: [{ id, object: "model", created, owned_by }] }`). Hanya daftar model; `/v1/chat/completions` tidak disediakan. Jika Ollama mati, berisi model default |
 | POST | `/ingest` | Upload `multipart/form-data` field `file` (`.pdf`, ≤ `DOCMIND_MAX_UPLOAD_MB`) |
 | POST | `/ask` | Body JSON `{ question, top_k?, document_id? }` → `{ answer, sources, model }` |
 | DELETE | `/documents/{document_id}` | Hapus chunk di Chroma + file raw/processed/chunks milik dokumen (`document_id` = 12 hex) |

@@ -47,3 +47,15 @@ class DeleteResponse(BaseModel):
     document_id: str
     deleted_chunks: int
     deleted_files: int
+
+
+class ModelCard(BaseModel):
+    id: str
+    object: str = "model"
+    created: int = 0
+    owned_by: str = "ollama"
+
+
+class ModelListResponse(BaseModel):
+    object: str = "list"
+    data: list[ModelCard]

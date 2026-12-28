@@ -23,6 +23,8 @@ from backend.schemas import (
     AskResponse,
     DeleteResponse,
     IngestResponse,
+    ModelCard,
+    ModelListResponse,
     SourceItem,
 )
 from src.generation.rag_chain import (
@@ -145,6 +147,19 @@ def health() -> dict[str, Any]:
         "chunks_in_chroma": retriever.count(),
         "ollama": rag_chain.check_ollama_health(),
     }
+
+
+@app.get("/v1/models", response_model=ModelListResponse)
+def list_models() -> ModelListResponse:
+    """Alias kompatibel OpenAI untuk tool yang memindai `GET /v1/models`.
+
+    Hanya daftar model; endpoint chat OpenAI (`/v1/chat/completions`) tidak
+    disediakan. Jika Ollama tidak dapat dihubungi, daftar berisi model default.
+    """
+    names = rag_chain.list_ollama_models()
+    if rag_chain.model and rag_chain.model not in names:
+        names = [rag_chain.model, *names]
+    return ModelListResponse(data=[ModelCard(id=name) for name in names])
 
 
 @app.post("/ask", response_model=AskResponse)

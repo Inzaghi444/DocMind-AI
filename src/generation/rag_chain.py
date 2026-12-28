@@ -97,6 +97,16 @@ def _ollama_model_matches(installed: str, wanted: str) -> bool:
     return False
 
 
+def _ollama_tag_names(data: Any) -> list[str]:
+    """Ambil daftar nama model dari respons `GET /api/tags` Ollama."""
+    raw_models = data.get("models") if isinstance(data, dict) else None
+    return [
+        str(m.get("name", ""))
+        for m in (raw_models or [])
+        if isinstance(m, dict) and m.get("name")
+    ]
+
+
 class DocMindRAGChain:
     def __init__(
         self,
@@ -115,6 +125,15 @@ class DocMindRAGChain:
         self.temperature = temperature
         self.timeout_sec = timeout_sec
 
+    def list_ollama_models(self, timeout_sec: float = 2.0) -> list[str]:
+        """Daftar nama model yang terpasang di Ollama (kosong jika gagal)."""
+        try:
+            with urlopen(f"{self.ollama_url}/api/tags", timeout=timeout_sec) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except (URLError, OSError, ValueError):
+            return []
+        return _ollama_tag_names(data)
+
     def check_ollama_health(self, timeout_sec: float = 1.0) -> dict[str, Any]:
         """Cek cepat apakah Ollama hidup dan model default tersedia."""
         try:
@@ -123,12 +142,7 @@ class DocMindRAGChain:
         except (URLError, OSError, ValueError):
             return {"reachable": False, "model_available": False}
 
-        raw_models = data.get("models") if isinstance(data, dict) else None
-        names = [
-            str(m.get("name", ""))
-            for m in (raw_models or [])
-            if isinstance(m, dict)
-        ]
+        names = _ollama_tag_names(data)
         model_available = any(_ollama_model_matches(name, self.model) for name in names)
         return {"reachable": True, "model_available": model_available}
 
