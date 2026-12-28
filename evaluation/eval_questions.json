@@ -1,0 +1,20 @@
+[
+  {
+    "id": "q1",
+    "question": "Apa fungsi dari Java compiler?",
+    "expected_pages": [1],
+    "should_refuse": false
+  },
+  {
+    "id": "q2",
+    "question": "Apa perbedaan operator / dan // dalam pemrograman?",
+    "expected_pages": [2],
+    "should_refuse": false
+  },
+  {
+    "id": "q3",
+    "question": "Bagaimana langkah konfigurasi Kubernetes Ingress di dokumen ini?",
+    "expected_pages": [],
+    "should_refuse": true
+  }
+]

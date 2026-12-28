@@ -12,3 +12,7 @@ storage/chroma/*
 data/chunks/*
 !data/chunks/.gitkeep
 evaluation/results/*.json
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/next-env.d.ts
