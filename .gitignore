@@ -9,3 +9,6 @@ storage/chroma/*
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 !storage/chroma/.gitkeep
+data/chunks/*
+!data/chunks/.gitkeep
+evaluation/results/*.json
