@@ -1,6 +1,4 @@
-from dataclasses import asdict, dataclass
-import json
-from pathlib import Path
+from dataclasses import dataclass
 import re
 from typing import Any
 
@@ -27,11 +25,20 @@ def chunk_pages(
     overlap_chars: int = 300,
     min_chars: int = 80,
 ) -> list[TextChunk]:
-    if overlap_chars >= chunk_chars:
-        raise ValueError("overlap_chars harus lebih kecil dari chunk_chars.")
+    """Pecah tiap halaman menjadi chunk ber-overlap tanpa kehilangan teks.
+
+    `chunk_index` berurutan global lintas halaman, sedangkan `chunk_id`
+    memakai indeks lokal per halaman (`{doc_id}_p{page}_c{local_idx}`).
+    Potongan ekor yang lebih pendek dari `min_chars` digabung ke chunk
+    sebelumnya agar seluruh teks tetap tercakup.
+    """
+    if chunk_chars <= 0:
+        raise ValueError("chunk_chars harus lebih besar dari 0.")
+    if overlap_chars < 0 or overlap_chars >= chunk_chars:
+        raise ValueError("overlap_chars harus lebih besar dari 0 dan lebih kecil dari chunk_chars.")
 
     chunks: list[TextChunk] = []
-    step = chunk_chars - overlap_chars
+    min_split_chars = int(chunk_chars * 0.6)
 
     for idx, page in enumerate(pages):
         raw_text = (
@@ -48,19 +55,36 @@ def chunk_pages(
         source_file = str(page.get("filename") or page.get("source_file") or "unknown.pdf")
         page_num = int(page.get("page", page.get("page_number", idx + 1)))
 
+        total = len(cleaned)
         start = 0
         local_idx = 0
-        while start < len(cleaned):
-            end = min(start + chunk_chars, len(cleaned))
+        last_chunk_start = 0
+
+        while start < total:
+            max_end = min(start + chunk_chars, total)
+            if max_end < total:
+                # Cari titik potong pada teks mentah (bukan hasil strip) supaya
+                # `end` tetap sinkron dengan koordinat `cleaned`.
+                window = cleaned[start:max_end]
+                split_at = max(window.rfind(". "), window.rfind(" "))
+                if split_at >= min_split_chars:
+                    end = start + split_at + 1
+                else:
+                    end = max_end
+            else:
+                end = total
+
             piece = cleaned[start:end].strip()
+            is_last = end >= total
 
-            if end < len(cleaned):
-                split_at = max(piece.rfind(". "), piece.rfind(" "))
-                if split_at >= int(chunk_chars * 0.6):
-                    piece = piece[: split_at + 1].strip()
-                    end = start + len(piece)
-
-            if len(piece) >= min_chars or local_idx == 0:
+            if piece and len(piece) < min_chars and local_idx > 0:
+                # Potongan terlalu pendek: jangan dibuang, perluas chunk
+                # sebelumnya di halaman yang sama agar teks tidak hilang.
+                merged = cleaned[last_chunk_start:end].strip()
+                prev = chunks[-1]
+                prev.text = merged
+                prev.char_count = len(merged)
+            elif piece:
                 chunks.append(
                     TextChunk(
                         chunk_id=f"{doc_id}_p{page_num}_c{local_idx}",
@@ -72,10 +96,14 @@ def chunk_pages(
                         char_count=len(piece),
                     )
                 )
+                last_chunk_start = start
                 local_idx += 1
 
-            if end >= len(cleaned):
+            if is_last:
                 break
-            start = max(start + step, end - overlap_chars)
+
+            # Lanjut dari akhir chunk dikurangi overlap. Selalu maju minimal
+            # 1 karakter agar loop dijamin berhenti.
+            start = max(start + 1, end - overlap_chars)
 
     return chunks

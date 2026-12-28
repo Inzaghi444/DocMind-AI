@@ -1,12 +1,20 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class AskRequest(BaseModel):
-    question: str = Field(..., min_length=1)
+    question: str = Field(..., min_length=1, max_length=2000)
     top_k: int = Field(default=3, ge=1, le=8)
-    document_id: str | None = None
+    document_id: str | None = Field(default=None, max_length=64)
+
+    @field_validator("question")
+    @classmethod
+    def _strip_question(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Pertanyaan tidak boleh kosong.")
+        return value
 
 
 class SourceItem(BaseModel):
@@ -33,3 +41,9 @@ class IngestResponse(BaseModel):
     pages_extracted: int
     chunks_created: int
     total_in_chroma: int
+
+
+class DeleteResponse(BaseModel):
+    document_id: str
+    deleted_chunks: int
+    deleted_files: int

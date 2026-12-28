@@ -1,2 +1,81 @@
 # DocMind-AI
-Asisten dokumen berbasis kecerdasan buatan (AI) yang berjalan sepenuhnya secara lokal menggunakan teknologi Retrieval-Augmented Generation (RAG), Ollama, dan model embedding multibahasa untuk pencarian informasi serta tanya jawab berdasarkan isi dokumen.
+
+Asisten tanya-jawab dokumen lokal berbasis RAG (Retrieval-Augmented Generation) yang berjalan sepenuhnya di mesin sendiri: PDF di-ingest → di-chunk → di-embed (multilingual-e5-small) → disimpan di Chroma → jawaban dihasilkan Ollama (qwen2.5:3b) dengan sitasi halaman.
+
+## Struktur
+
+- `src/ingestion/` — `pdf_loader.py` (PyMuPDF, deteksi PDF rusak/terenkripsi/scan) & `text_cleaner.py`
+- `src/processing/chunker.py` — chunking per halaman dengan overlap
+- `src/embeddings/embedding_model.py` — SentenceTransformer `intfloat/multilingual-e5-small` (prefix `query:`/`passage:`)
+- `src/retrieval/retriever.py` — Chroma persistent (`storage/chroma`), cosine, lock untuk akses paralel
+- `src/generation/rag_chain.py` — prompt + panggilan Ollama + sitasi, error terketik
+- `backend/` — FastAPI (`/health`, `/ingest`, `/ask`, `/documents/{document_id}`)
+- `frontend/` — Next.js 16 (App Router, Tailwind v4)
+- `evaluation/` — harness evaluasi + pertanyaan uji
+- `tests/` — unit test (`python -m unittest discover -s tests`)
+
+## Prasyarat
+
+- Python 3.11+ dan virtualenv
+- Node.js 20+ (untuk frontend)
+- [Ollama](https://ollama.com) dengan model default terpasang:
+  `ollama pull qwen2.5:3b-instruct-q4_K_M`
+
+## Setup Backend
+
+```powershell
+.\.venv\Scripts\Activate.ps1      # atau aktifkan venv pilihan Anda
+pip install -r requirements.txt
+copy .env.example .env             # opsional; sesuaikan nilai
+uvicorn backend.main:app --host 127.0.0.1 --port 8000 --env-file .env
+```
+
+Catatan:
+- Model embedding & Chroma dimuat saat modul di-import; jalankan `uvicorn` dengan `--workers 1` (default) agar tidak memuat model berulang kali dan tidak bentrok akses Chroma.
+- Environment backend (lihat `.env.example`):
+  - `DOCMIND_ALLOWED_ORIGINS` — daftar origin CORS (default `http://localhost:3000,http://127.0.0.1:3000`)
+  - `DOCMIND_MAX_UPLOAD_MB` — batas ukuran upload PDF (default `20`)
+  - `DOCMIND_NUM_CTX` — ukuran context window Ollama (default `4096`); konteks prompt otomatis dipangkas agar muat
+
+## Setup Frontend
+
+```powershell
+cd frontend
+npm ci
+copy .env.example .env.local       # opsional; atur NEXT_PUBLIC_API_URL bila API bukan default
+npm run dev
+```
+
+Buka `http://localhost:3000`.
+
+## Endpoint API
+
+| Method | Path | Keterangan |
+| --- | --- | --- |
+| GET | `/health` | Status, model, jumlah chunk di Chroma, serta `ollama: { reachable, model_available }` |
+| POST | `/ingest` | Upload `multipart/form-data` field `file` (`.pdf`, ≤ `DOCMIND_MAX_UPLOAD_MB`) |
+| POST | `/ask` | Body JSON `{ question, top_k?, document_id? }` → `{ answer, sources, model }` |
+| DELETE | `/documents/{document_id}` | Hapus chunk di Chroma + file raw/processed/chunks milik dokumen (`document_id` = 12 hex) |
+
+Kode status penting: `400` file bukan PDF / PDF rusak / kosong, `404` dokumen tidak ditemukan (DELETE), `413` upload terlalu besar, `422` PDF terenkripsi atau scan tanpa teks, `503` Ollama tidak dapat dihubungi atau vector store gagal, `502` respons Ollama tidak valid.
+
+Catatan perilaku:
+- Upload disimpan sebagai `data/raw/{document_id}_{nama}.pdf` (nama di-sanitasi); nomor `document_id` = SHA-256 isi file (12 hex) sehingga upload ulang konten yang sama bersifat idempoten.
+- Pertanyaan dengan pertanyaan di atas 2000 karakter atau kosong ditolak `422`; jawaban di `SYSTEM_PROMPT` diinstruksikan menganggap isi dokumen sebagai data, bukan perintah.
+- Retrieval membuang chunk dengan cosine similarity < `0.25` (default `DEFAULT_MIN_SIMILARITY` di `src/retrieval/retriever.py`); jika tidak ada chunk yang lolos, API menjawab "Informasi tersebut tidak ditemukan di dokumen." tanpa memanggil Ollama.
+- Konteks prompt dipangkas otomatis agar muat dalam `num_ctx` (estimasi konservatif ~3 karakter/token).
+
+## Test & Evaluasi
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe evaluation\run_eval.py
+```
+
+Evaluasi menulis hasil per pertanyaan ke `evaluation/results/rag_eval_baseline.json` dan ringkasan metrik (`pass_rate`, `refusal_accuracy`, `false_refusal_rate`, `citation_hit_rate`, `avg_latency_ms`) ke `evaluation/results/rag_eval_summary.json`. Jangan menjalankan evaluasi bersamaan dengan server yang sedang meng-ingest, karena keduanya membuka `storage/chroma` yang sama.
+
+## Batasan
+
+- Model embedding `multilingual-e5-small` punya batas efektif 512 token; chunk yang lebih panjang dari itu terpotong saat embedding (chunking default 1800 karakter sudah memadai untuk teks Indonesia tetapi bisa mendekati batas ini).
+- Model dimuat di import-time dan dijalankan lokal; request `/ingest` dan `/ask` berjalan di threadpool dan diserialisasi agar aman.
+- Ollama default `num_ctx=4096` (ubah via `DOCMIND_NUM_CTX`); jika diturunkan, budget konteks akan memangkas jumlah/panjang chunk yang dikirim ke LLM.

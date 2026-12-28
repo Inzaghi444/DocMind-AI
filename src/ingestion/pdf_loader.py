@@ -37,7 +37,11 @@ class PageRecord:
 
 
 def compute_document_id(file_path: Path) -> str:
-    return hashlib.sha256(file_path.read_bytes()).hexdigest()[:12]
+    hasher = hashlib.sha256()
+    with Path(file_path).open("rb") as fh:
+        for block in iter(lambda: fh.read(1024 * 1024), b""):
+            hasher.update(block)
+    return hasher.hexdigest()[:12]
 
 
 def load_pdf_pages(file_path: Path, filename: str | None = None) -> list[PageRecord]:
