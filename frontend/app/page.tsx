@@ -177,7 +177,7 @@ const SUGGESTIONS = [
   "Apa inti dokumen?",
   "Ringkas halaman 1",
   "Topik halaman 2?",
-  "Apa yang tak dibahas?",
+  "Apa batasan penelitian?",
 ];
 
 function StatusDot({ tone }: { tone: "ok" | "bad" | "idle" }) {
