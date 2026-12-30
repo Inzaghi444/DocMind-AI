@@ -181,14 +181,16 @@ class SummaryRouteTest(unittest.TestCase):
         )
         self.assertTrue(all(s.similarity >= 0.25 for s in res.sources))
 
-    def test_page_scoped_summary_question_uses_plain_retrieval(self) -> None:
+    def test_page_scoped_summary_question_uses_page_route(self) -> None:
         retriever = self._make_retriever()
         chain = RecordingChain(retriever)  # type: ignore[arg-type]
 
         res = chain.ask("Ringkas halaman 1", document_id="doc")
 
-        self.assertEqual(retriever.get_calls, [])
-        self.assertEqual([c.chunk_id for c in res.sources], ["doc_p80_c0"])
+        # Jalur page memakai get_document_chunks, bukan retrieve biasa
+        self.assertEqual(len(retriever.get_calls), 1)
+        self.assertEqual(retriever.get_calls[0]["document_id"], "doc")
+        self.assertEqual([c.chunk_id for c in res.sources], ["doc_p1_c0"])
 
     def test_summary_question_without_document_id_uses_plain_retrieval(self) -> None:
         retriever = self._make_retriever()
@@ -229,6 +231,56 @@ class SummaryRouteTest(unittest.TestCase):
         chain.ask("Siapa penulis?", document_id="doc")
 
         self.assertEqual(retriever.calls[0]["top_k"], 5)
+
+
+class PageRouteTest(unittest.TestCase):
+    def _make_retriever(self) -> "SummaryRetriever":
+        return SummaryRetriever(
+            [
+                make_chunk("Sampul dokumen.", page=1, chunk_id="doc_p1_c0"),
+                make_chunk("iv ABSTRAK penelitian.", page=4, chunk_id="doc_p4_c0"),
+                make_chunk("Hasil halaman 20 paragraf pertama.", page=20, chunk_id="doc_p20_c0"),
+                make_chunk("Hasil halaman 20 paragraf kedua.", page=20, chunk_id="doc_p20_c1"),
+                make_chunk("Daftar pustaka.", page=102, chunk_id="doc_p102_c0"),
+            ]
+        )
+
+    def test_page_question_uses_only_that_page(self) -> None:
+        retriever = self._make_retriever()
+        chain = RecordingChain(retriever)  # type: ignore[arg-type]
+
+        res = chain.ask("jelaskan lebih detail halaman 20 menjelaskan apa saja", document_id="doc")
+
+        self.assertEqual([c.chunk_id for c in res.sources], ["doc_p20_c0", "doc_p20_c1"])
+        self.assertIn("Hasil halaman 20", chain.prompts[0])
+        self.assertNotIn("Daftar pustaka", chain.prompts[0])
+
+    def test_page_question_without_document_id_uses_plain_retrieval(self) -> None:
+        retriever = self._make_retriever()
+        chain = RecordingChain(retriever)  # type: ignore[arg-type]
+
+        chain.ask("Ringkas halaman 20")
+
+        self.assertEqual(retriever.get_calls, [])
+        self.assertEqual(len(retriever.calls), 1)
+
+    def test_unknown_page_falls_back_to_plain_retrieval(self) -> None:
+        retriever = self._make_retriever()
+        chain = RecordingChain(retriever)  # type: ignore[arg-type]
+
+        res = chain.ask("Ringkas halaman 99", document_id="doc")
+
+        self.assertEqual(len(retriever.calls), 1)
+        self.assertTrue(len(res.sources) > 0)
+
+    def test_page_question_refusal_clears_sources(self) -> None:
+        retriever = self._make_retriever()
+        chain = RecordingChain(retriever)  # type: ignore[arg-type]
+        chain.reply = "Informasi tersebut tidak ditemukan di dokumen."
+
+        res = chain.ask("Ringkas halaman 20", document_id="doc")
+
+        self.assertEqual(res.sources, [])
 
 
 class SummaryRetriever(FakeRetriever):

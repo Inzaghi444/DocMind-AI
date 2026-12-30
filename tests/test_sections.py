@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.generation.rag_chain import is_summary_question
+from src.generation.rag_chain import extract_page_reference, is_summary_question
 from src.processing.sections import (
     SECTION_ABSTRACT,
     SECTION_INTRODUCTION,
@@ -87,6 +87,32 @@ class SummaryQuestionTest(unittest.TestCase):
     def test_ignores_unrelated_questions(self) -> None:
         self.assertFalse(is_summary_question("Apa yang tak dibahas?"))
         self.assertFalse(is_summary_question("Siapa penulis dokumen ini?"))
+
+
+class ExtractPageReferenceTest(unittest.TestCase):
+    def test_extracts_halaman_number(self) -> None:
+        self.assertEqual(extract_page_reference("Ringkas halaman 20"), 20)
+        self.assertEqual(extract_page_reference("jelaskan lebih detail halaman 20 menjelaskan apa saja"), 20)
+
+    def test_extracts_page_variants(self) -> None:
+        self.assertEqual(extract_page_reference("Apa isi page 15?"), 15)
+        self.assertEqual(extract_page_reference("Ringkas hlm 7"), 7)
+        self.assertEqual(extract_page_reference("Topik hlm. 3"), 3)
+        self.assertEqual(extract_page_reference("Isi hal. 42"), 42)
+
+    def test_handles_colon_separator(self) -> None:
+        self.assertEqual(extract_page_reference("halaman: 10"), 10)
+        self.assertEqual(extract_page_reference("page:5"), 5)
+
+    def test_returns_none_when_no_reference(self) -> None:
+        self.assertIsNone(extract_page_reference("Apa inti dokumen?"))
+        self.assertIsNone(extract_page_reference("Ringkasan penelitian"))
+
+    def test_ignores_zero_or_negative(self) -> None:
+        self.assertIsNone(extract_page_reference("halaman 0"))
+
+    def test_accepts_large_page_numbers(self) -> None:
+        self.assertEqual(extract_page_reference("halaman 1234"), 1234)
 
 
 if __name__ == "__main__":

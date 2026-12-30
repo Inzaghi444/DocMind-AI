@@ -79,6 +79,22 @@ def is_refusal_answer(answer: str) -> bool:
     return "tidak ditemukan di dokumen" in normalized
 
 
+# Referensi halaman eksplisit di pertanyaan, mis. "Ringkas halaman 27".
+_PAGE_REFERENCE_RE = re.compile(
+    r"\b(?:halaman|hlm\.?|hal\.?|page|pg\.?|p\.)\s*[:=]?\s*(\d{1,4})\b",
+    re.IGNORECASE,
+)
+
+
+def extract_page_reference(question: str) -> int | None:
+    """Ambil nomor halaman yang disebut eksplisit dalam pertanyaan."""
+    match = _PAGE_REFERENCE_RE.search(question)
+    if not match:
+        return None
+    page = int(match.group(1))
+    return page if page > 0 else None
+
+
 def _summary_key_chunks(all_chunks: list[RetrievedChunk]) -> list[RetrievedChunk]:
     """Pilih chunk abstrak, pendahuluan, dan judul untuk pertanyaan ringkasan."""
     if not all_chunks:
@@ -280,6 +296,75 @@ class DocMindRAGChain:
             raise OllamaResponseError("Respons Ollama tidak memiliki field 'response'.")
         return response.strip()
 
+    def _ask_page(
+        self,
+        question: str,
+        page_number: int,
+        *,
+        top_k: int,
+        document_id: str | None,
+        min_similarity: float,
+    ) -> RAGResponse | None:
+        """Jalur pertanyaan spesifik halaman, misal "Ringkas halaman 20".
+
+        Ambil semua chunk dari halaman tersebut, rank dengan similarity ke query,
+        lalu pilih top-k. Ini mencegah retrieval biasa yang ambil chunk dari
+        halaman berbeda yang kebetulan mirip query.
+
+        Bila user minta "detail"/"lebih lanjut" dan chunk halaman hanya sedikit
+        (misal halaman 20 cuma berisi daftar bab), perluas konteks dengan chunk
+        halaman berikutnya agar model punya bahan untuk menjelaskan.
+        """
+        if not document_id:
+            return None
+        getter = getattr(self.retriever, "get_document_chunks", None)
+        if getter is None:
+            return None
+        all_chunks = getter(document_id, query=question)
+        page_chunks = [c for c in all_chunks if c.page_number == page_number]
+        if not page_chunks:
+            return None
+
+        # Rank dengan similarity dan ambil top-k.
+        page_chunks.sort(key=lambda c: c.similarity, reverse=True)
+        candidates = page_chunks[:top_k]
+        filtered = [c for c in candidates if c.similarity >= min_similarity]
+        if not filtered:
+            return None
+
+        selected = _select_chunks(filtered, self._context_char_budget(question))
+        if not selected:
+            return None
+
+        # Perluas konteks bila user minta detail dan isi halaman minim.
+        if self._wants_more_detail(question) and len(selected) <= 1:
+            extra = [
+                c
+                for c in all_chunks
+                if page_number < c.page_number <= page_number + 2
+            ]
+            extra.sort(key=lambda c: (c.page_number, c.chunk_index))
+            if extra:
+                budget = self._context_char_budget(question)
+                used = sum(len(c.text) for c in selected)
+                for chunk in extra:
+                    if used + len(chunk.text) > budget:
+                        break
+                    selected.append(chunk)
+                    used += len(chunk.text)
+
+        answer = self._generate_ollama(self._build_prompt(question, selected))
+        if is_refusal_answer(answer):
+            return RAGResponse(answer=answer, sources=[], model=self.model)
+        return RAGResponse(answer=answer, sources=selected, model=self.model)
+
+    @staticmethod
+    def _wants_more_detail(question: str) -> bool:
+        """Apakah user minta penjelasan lebih detail/lebih lanjut?"""
+        q = question.casefold()
+        cues = ("detail", "lebih lanjut", "jelaskan lebih", "perjelas", "rinci", "uraikan")
+        return any(cue in q for cue in cues)
+
     def _ask_summary(
         self,
         question: str,
@@ -370,6 +455,18 @@ class DocMindRAGChain:
             )
             if summary is not None:
                 return summary
+
+        page_number = extract_page_reference(question)
+        if page_number is not None:
+            paged = self._ask_page(
+                question,
+                page_number,
+                top_k=top_k,
+                document_id=document_id,
+                min_similarity=min_similarity,
+            )
+            if paged is not None:
+                return paged
 
         chunks = self.retriever.retrieve(
             question,
