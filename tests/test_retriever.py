@@ -138,6 +138,27 @@ class DocMindRetrieverTest(unittest.TestCase):
         remaining = self.retriever.retrieve("gamma", top_k=5, min_similarity=0.0)
         self.assertEqual([r.chunk_id for r in remaining], ["b1"])
 
+    def test_get_document_chunks_filters_orders_and_preserves_section(self) -> None:
+        chunks = [
+            {
+                **make_chunk("a2", "doc-a", "isi kedua", 2),
+                "section": "abstract",
+            },
+            make_chunk("a0", "doc-a", "isi pertama", 0),
+            make_chunk("b0", "doc-b", "isi dokumen lain", 0),
+        ]
+        self.retriever.upsert_chunks(chunks)
+
+        all_chunks = self.retriever.get_document_chunks("doc-a")
+        self.assertEqual([c.chunk_id for c in all_chunks], ["a0", "a2"])
+        self.assertEqual(all_chunks[1].section, "abstract")
+
+        scored = self.retriever.get_document_chunks("doc-a", query="isi kedua")
+        self.assertEqual([c.chunk_id for c in scored], ["a0", "a2"])
+        self.assertTrue(all(0.0 <= c.similarity <= 1.0 for c in scored))
+        self.assertTrue(all(c.distance == 1.0 - c.similarity for c in scored))
+        self.assertEqual(self.retriever.get_document_chunks("tidak-ada"), [])
+
     def test_concurrent_retrieve_and_upsert_are_serialized(self) -> None:
         self.retriever.embedder = FakeEmbedder(delay=0.005)
         errors: list[BaseException] = []

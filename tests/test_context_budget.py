@@ -68,10 +68,11 @@ class RecordingChain(DocMindRAGChain):
     def __init__(self, retriever: FakeRetriever, **kwargs) -> None:
         super().__init__(retriever=retriever, **kwargs)  # type: ignore[arg-type]
         self.prompts: list[str] = []
+        self.reply = "Jawaban [p.1]"
 
     def _generate_ollama(self, prompt: str) -> str:
         self.prompts.append(prompt)
-        return "Jawaban [p.1]"
+        return self.reply
 
 
 class ContextBudgetTest(unittest.TestCase):
@@ -116,6 +117,134 @@ class ContextBudgetTest(unittest.TestCase):
 
         self.assertEqual(retriever.calls[0]["min_similarity"], 0.4)
         self.assertEqual(retriever.calls[0]["top_k"], 2)
+
+
+class SummaryRouteTest(unittest.TestCase):
+    def _make_retriever(self) -> "SummaryRetriever":
+        return SummaryRetriever(
+            [
+                make_chunk("JUDUL PENELITIAN", page=1, chunk_id="doc_p1_c0"),
+                make_chunk("vii DAFTAR ISI ABSTRAK ........", page=7, chunk_id="doc_p7_c0"),
+                make_chunk(
+                    "iv ABSTRAK Penelitian ini mengklasifikasikan website phishing.",
+                    page=4,
+                    chunk_id="doc_p4_c0",
+                ),
+                make_chunk(
+                    "Hasil penelitian menunjukkan Random Forest terbaik.",
+                    page=4,
+                    chunk_id="doc_p4_c1",
+                ),
+                make_chunk(
+                    "v ABSTRACT This study classifies phishing websites.",
+                    page=5,
+                    chunk_id="doc_p5_c0",
+                ),
+                make_chunk(
+                    "1 1. PENDAHULUAN 1.1. Latar Belakang Perkembangan internet.",
+                    page=14,
+                    chunk_id="doc_p14_c0",
+                ),
+                make_chunk("Tabel hasil evaluasi model.", page=80, chunk_id="doc_p80_c0"),
+            ],
+            semantic=[make_chunk("Tabel hasil evaluasi model.", page=80, chunk_id="doc_p80_c0")],
+        )
+
+    def test_summary_question_uses_abstract_intro_and_title(self) -> None:
+        retriever = self._make_retriever()
+        chain = RecordingChain(retriever)  # type: ignore[arg-type]
+
+        res = chain.ask("Apa inti dokumen?", document_id="doc")
+
+        self.assertEqual(
+            [c.chunk_id for c in res.sources],
+            ["doc_p4_c0", "doc_p4_c1", "doc_p14_c0", "doc_p1_c0"],
+        )
+        self.assertEqual(len(chain.prompts), 1)
+        prompt = chain.prompts[0]
+        self.assertIn("iv ABSTRAK", prompt)
+        self.assertIn("PENDAHULUAN", prompt)
+        self.assertNotIn("DAFTAR ISI ABSTRAK", prompt)
+        self.assertNotIn("v ABSTRACT", prompt)
+        self.assertEqual(retriever.get_calls, [{"document_id": "doc", "query": "Apa inti dokumen?"}])
+
+    def test_summary_route_works_when_semantic_retrieval_finds_nothing(self) -> None:
+        retriever = self._make_retriever()
+        retriever.chunks = []
+        chain = RecordingChain(retriever)  # type: ignore[arg-type]
+
+        res = chain.ask("ringkasan dokumen", document_id="doc")
+
+        self.assertEqual(
+            [c.chunk_id for c in res.sources],
+            ["doc_p4_c0", "doc_p4_c1", "doc_p14_c0", "doc_p1_c0"],
+        )
+        self.assertTrue(all(s.similarity >= 0.25 for s in res.sources))
+
+    def test_page_scoped_summary_question_uses_plain_retrieval(self) -> None:
+        retriever = self._make_retriever()
+        chain = RecordingChain(retriever)  # type: ignore[arg-type]
+
+        res = chain.ask("Ringkas halaman 1", document_id="doc")
+
+        self.assertEqual(retriever.get_calls, [])
+        self.assertEqual([c.chunk_id for c in res.sources], ["doc_p80_c0"])
+
+    def test_summary_question_without_document_id_uses_plain_retrieval(self) -> None:
+        retriever = self._make_retriever()
+        chain = RecordingChain(retriever)  # type: ignore[arg-type]
+
+        chain.ask("Apa inti dokumen?")
+
+        self.assertEqual(retriever.get_calls, [])
+        self.assertEqual(len(retriever.calls), 1)
+
+    def test_document_without_abstract_or_intro_falls_back_to_retrieval(self) -> None:
+        retriever = SummaryRetriever(
+            [make_chunk("Tabel hasil evaluasi model.", page=80, chunk_id="doc_p80_c0")],
+            semantic=[make_chunk("Tabel hasil evaluasi model.", page=80, chunk_id="doc_p80_c0")],
+        )
+        chain = RecordingChain(retriever)  # type: ignore[arg-type]
+
+        res = chain.ask("Apa inti dokumen?", document_id="doc")
+
+        self.assertEqual([c.chunk_id for c in res.sources], ["doc_p80_c0"])
+        self.assertEqual(len(retriever.calls), 1)
+
+    def test_refusal_answer_clears_sources(self) -> None:
+        retriever = self._make_retriever()
+        chain = RecordingChain(retriever)  # type: ignore[arg-type]
+        chain.reply = "Informasi tersebut tidak ditemukan di dokumen."
+
+        res = chain.ask("Siapa penulis dokumen ini?", document_id="doc")
+
+        self.assertEqual(res.answer, "Informasi tersebut tidak ditemukan di dokumen.")
+        self.assertEqual(res.sources, [])
+        self.assertEqual(len(chain.prompts), 1)
+
+    def test_default_top_k_is_five(self) -> None:
+        retriever = self._make_retriever()
+        chain = RecordingChain(retriever)  # type: ignore[arg-type]
+
+        chain.ask("Siapa penulis?", document_id="doc")
+
+        self.assertEqual(retriever.calls[0]["top_k"], 5)
+
+
+class SummaryRetriever(FakeRetriever):
+    def __init__(
+        self,
+        document_chunks: list[RetrievedChunk],
+        *,
+        semantic: list[RetrievedChunk] | None = None,
+    ) -> None:
+        super().__init__(semantic if semantic is not None else document_chunks)
+        self.document_chunks = document_chunks
+        self.get_calls: list[dict] = []
+
+    def get_document_chunks(self, document_id: str, *, query: str | None = None):
+        self.get_calls.append({"document_id": document_id, "query": query})
+        return self.document_chunks
 
 
 class OllamaHealthTest(unittest.TestCase):

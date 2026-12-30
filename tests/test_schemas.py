@@ -34,7 +34,10 @@ class AskRequestTest(unittest.TestCase):
         with self.assertRaises(ValidationError):
             AskRequest(question="halo", top_k=0)
         with self.assertRaises(ValidationError):
-            AskRequest(question="halo", top_k=9)
+            AskRequest(question="halo", top_k=13)
+
+    def test_default_top_k(self) -> None:
+        self.assertEqual(AskRequest(question="halo").top_k, 5)
 
     def test_rejects_too_long_document_id(self) -> None:
         with self.assertRaises(ValidationError):

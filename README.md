@@ -64,6 +64,8 @@ Catatan perilaku:
 - Upload disimpan sebagai `data/raw/{document_id}_{nama}.pdf` (nama di-sanitasi); nomor `document_id` = SHA-256 isi file (12 hex) sehingga upload ulang konten yang sama bersifat idempoten.
 - Pertanyaan dengan pertanyaan di atas 2000 karakter atau kosong ditolak `422`; jawaban di `SYSTEM_PROMPT` diinstruksikan menganggap isi dokumen sebagai data, bukan perintah.
 - Retrieval membuang chunk dengan cosine similarity < `0.25` (default `DEFAULT_MIN_SIMILARITY` di `src/retrieval/retriever.py`); jika tidak ada chunk yang lolos, API menjawab "Informasi tersebut tidak ditemukan di dokumen." tanpa memanggil Ollama.
+- `top_k` default `5` (maks 12). Jika jawaban akhir tetap berupa penolakan ("Informasi tersebut tidak ditemukan di dokumen."), `sources` dikosongkan agar UI tidak menampilkan kartu sumber yang tidak dipakai.
+- Pertanyaan inti/ringkasan dokumen (mis. "Apa inti dokumen?", "ringkasan dokumen") untuk `document_id` tertentu memakai konteks struktural: chunk `ABSTRAK`/`ABSTRACT` + halaman `PENDAHULUAN`/`BAB I` + judul (dideteksi saat ingest oleh `src/processing/sections.py`), lalu digabung dengan hasil retrieval semantik. Dokumen lama tanpa metadata `section` memakai retrieval biasa sampai di-ingest ulang.
 - Konteks prompt dipangkas otomatis agar muat dalam `num_ctx` (estimasi konservatif ~3 karakter/token).
 
 ## Test & Evaluasi

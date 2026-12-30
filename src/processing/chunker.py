@@ -2,6 +2,8 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
+from src.processing.sections import detect_section
+
 
 @dataclass
 class TextChunk:
@@ -12,6 +14,7 @@ class TextChunk:
     chunk_index: int
     text: str
     char_count: int
+    section: str = ""
 
 
 def _normalize_whitespace(text: str) -> str:
@@ -59,6 +62,7 @@ def chunk_pages(
         start = 0
         local_idx = 0
         last_chunk_start = 0
+        page_section = ""
 
         while start < total:
             max_end = min(start + chunk_chars, total)
@@ -77,6 +81,12 @@ def chunk_pages(
             piece = cleaned[start:end].strip()
             is_last = end >= total
 
+            # Deteksi bagian dokumen hanya pada chunk pertama per halaman.
+            if local_idx == 0 and piece:
+                detected = detect_section(piece)
+                if detected:
+                    page_section = detected
+
             if piece and len(piece) < min_chars and local_idx > 0:
                 # Potongan terlalu pendek: jangan dibuang, perluas chunk
                 # sebelumnya di halaman yang sama agar teks tidak hilang.
@@ -94,6 +104,7 @@ def chunk_pages(
                         chunk_index=len(chunks),
                         text=piece,
                         char_count=len(piece),
+                        section=page_section,
                     )
                 )
                 last_chunk_start = start

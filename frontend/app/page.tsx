@@ -446,7 +446,7 @@ export default function Page() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           question: q,
-          top_k: 3,
+          top_k: 5,
           document_id: doc?.id ?? null,
         }),
         signal: controller.signal,

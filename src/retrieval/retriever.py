@@ -6,6 +6,7 @@ import threading
 from typing import Any
 
 import chromadb
+import numpy as np
 
 from src.embeddings.embedding_model import LocalEmbeddingModel
 
@@ -22,6 +23,7 @@ class RetrievedChunk:
     text: str
     distance: float
     similarity: float
+    section: str = ""
 
 
 class DocMindRetriever:
@@ -53,15 +55,18 @@ class DocMindRetriever:
             return 0
 
         texts = [c["text"] for c in chunks]
-        metadatas = [
-            {
+        metadatas = []
+        for c in chunks:
+            metadata = {
                 "document_id": str(c["document_id"]),
                 "source_file": str(c["source_file"]),
                 "page_number": int(c["page_number"]),
                 "chunk_index": int(c["chunk_index"]),
             }
-            for c in chunks
-        ]
+            section = str(c.get("section") or "").strip()
+            if section:
+                metadata["section"] = section
+            metadatas.append(metadata)
         ids = [c["chunk_id"] for c in chunks]
 
         with self._lock:
@@ -128,6 +133,62 @@ class DocMindRetriever:
                     text=str(doc or ""),
                     distance=d,
                     similarity=similarity,
+                    section=str(meta.get("section") or ""),
                 )
             )
+        return results
+
+    def get_document_chunks(
+        self,
+        document_id: str,
+        *,
+        query: str | None = None,
+    ) -> list[RetrievedChunk]:
+        """Ambil semua chunk milik satu dokumen, urut `chunk_index`.
+
+        Dipakai jalur ringkasan dokumen untuk menemukan bagian struktural
+        (abstrak, pendahuluan) tanpa bergantung pada skor kemiripan query.
+        Bila `query` diberikan, tiap chunk diberi skor cosine ke query agar
+        sumber tetap menampilkan kemiripan yang wajar.
+        """
+        with self._lock:
+            include = ["documents", "metadatas"]
+            if query is not None:
+                include.append("embeddings")
+            res = self.collection.get(
+                where={"document_id": document_id},
+                include=include,  # type: ignore[arg-type]
+            )
+            q_vec = self.embedder.embed_queries([query])[0] if query is not None else None
+
+        ids = res.get("ids") or []
+        docs = res.get("documents") or []
+        metas = res.get("metadatas") or []
+        embeddings = res.get("embeddings") if query is not None else None
+
+        results: list[RetrievedChunk] = []
+        for i, (cid, doc, meta) in enumerate(zip(ids, docs, metas)):
+            similarity = 0.0
+            if query is not None and q_vec is not None and embeddings is not None:
+                raw_vec = embeddings[i]
+                if raw_vec is not None:
+                    vec = np.asarray(raw_vec, dtype=np.float32)
+                    q = np.asarray(q_vec, dtype=np.float32)
+                    denom = float(np.linalg.norm(vec) * np.linalg.norm(q))
+                    if denom > 0:
+                        similarity = max(0.0, min(1.0, float(np.dot(vec, q) / denom)))
+            results.append(
+                RetrievedChunk(
+                    chunk_id=str(cid),
+                    document_id=str(meta.get("document_id", "")),
+                    source_file=str(meta.get("source_file", "")),
+                    page_number=int(meta.get("page_number", 0)),
+                    chunk_index=int(meta.get("chunk_index", 0)),
+                    text=str(doc or ""),
+                    distance=1.0 - similarity,
+                    similarity=similarity,
+                    section=str(meta.get("section") or ""),
+                )
+            )
+        results.sort(key=lambda c: c.chunk_index)
         return results
