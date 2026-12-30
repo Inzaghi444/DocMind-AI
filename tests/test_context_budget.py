@@ -224,6 +224,19 @@ class SummaryRouteTest(unittest.TestCase):
         self.assertEqual(res.sources, [])
         self.assertEqual(len(chain.prompts), 1)
 
+    def test_summary_route_refusal_clears_sources(self) -> None:
+        retriever = self._make_retriever()
+        chain = RecordingChain(retriever)  # type: ignore[arg-type]
+        chain.reply = "Informasi tersebut tidak ditemukan di dokumen."
+
+        res = chain.ask("Apa inti dokumen?", document_id="doc")
+
+        self.assertEqual(res.answer, "Informasi tersebut tidak ditemukan di dokumen.")
+        self.assertEqual(res.sources, [])
+        # Konteks struktural tetap dikirim ke model (prompt tidak kosong).
+        self.assertEqual(len(chain.prompts), 1)
+        self.assertIn("iv ABSTRAK", chain.prompts[0])
+
     def test_default_top_k_is_five(self) -> None:
         retriever = self._make_retriever()
         chain = RecordingChain(retriever)  # type: ignore[arg-type]

@@ -138,6 +138,43 @@ class DocMindRetrieverTest(unittest.TestCase):
         remaining = self.retriever.retrieve("gamma", top_k=5, min_similarity=0.0)
         self.assertEqual([r.chunk_id for r in remaining], ["b1"])
 
+    def test_list_documents_aggregates_by_document_id(self) -> None:
+        self.retriever.upsert_chunks(
+            [
+                {**make_chunk("a1", "doc-a", "text1", 0), "page_number": 1},
+                {**make_chunk("a2", "doc-a", "text2", 1), "page_number": 1},
+                {**make_chunk("a3", "doc-a", "text3", 2), "page_number": 2},
+                {**make_chunk("b1", "doc-b", "text4", 0), "page_number": 1},
+            ]
+        )
+        docs = self.retriever.list_documents()
+        self.assertEqual(len(docs), 2)
+        
+        doc_a = next((d for d in docs if d["document_id"] == "doc-a"), None)
+        self.assertIsNotNone(doc_a)
+        self.assertEqual(doc_a["source_file"], "doc-a.pdf")
+        self.assertEqual(doc_a["pages"], 2)
+        self.assertEqual(doc_a["chunks"], 3)
+
+        doc_b = next((d for d in docs if d["document_id"] == "doc-b"), None)
+        self.assertIsNotNone(doc_b)
+        self.assertEqual(doc_b["chunks"], 1)
+        self.assertEqual(doc_b["pages"], 1)
+
+    def test_list_documents_sorts_by_name_then_id(self) -> None:
+        self.retriever.upsert_chunks(
+            [
+                {**make_chunk("z1", "zzz", "text"), "source_file": "zebra.pdf"},
+                {**make_chunk("a1", "aaa", "text"), "source_file": "alpha.pdf"},
+                {**make_chunk("b1", "bbb", "text"), "source_file": "beta.pdf"},
+            ]
+        )
+        docs = self.retriever.list_documents()
+        self.assertEqual(
+            [d["source_file"] for d in docs],
+            ["alpha.pdf", "beta.pdf", "zebra.pdf"],
+        )
+
     def test_get_document_chunks_filters_orders_and_preserves_section(self) -> None:
         chunks = [
             {

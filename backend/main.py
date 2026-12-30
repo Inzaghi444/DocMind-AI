@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from datetime import datetime, timezone
 import json
 import logging
 import os
@@ -22,6 +23,8 @@ from backend.schemas import (
     AskRequest,
     AskResponse,
     DeleteResponse,
+    DocumentItem,
+    DocumentListResponse,
     IngestResponse,
     ModelCard,
     ModelListResponse,
@@ -160,6 +163,33 @@ def list_models() -> ModelListResponse:
     if rag_chain.model and rag_chain.model not in names:
         names = [rag_chain.model, *names]
     return ModelListResponse(data=[ModelCard(id=name) for name in names])
+
+
+@app.get("/documents", response_model=DocumentListResponse)
+def list_documents() -> DocumentListResponse:
+    """Daftar semua dokumen yang tersimpan di vector store.
+
+    Mengembalikan `{document_id, source_file, pages, chunks, uploaded_at}` per doc.
+    `uploaded_at` = mtime file PDF di `data/raw/` (ISO 8601 UTC), atau epoch 0
+    bila file sudah dihapus.
+    """
+    docs = retriever.list_documents()
+    for doc in docs:
+        pdf_path = RAW_DIR / f"{doc['document_id']}_{doc['source_file']}"
+        if not pdf_path.exists():
+            # Fallback: cari file dengan prefix document_id (nama bisa beda)
+            matches = list(RAW_DIR.glob(f"{doc['document_id']}_*.pdf"))
+            pdf_path = matches[0] if matches else None
+
+        if pdf_path and pdf_path.exists():
+            mtime = pdf_path.stat().st_mtime
+            doc["uploaded_at"] = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
+        else:
+            doc["uploaded_at"] = datetime.fromtimestamp(0, tz=timezone.utc).isoformat()
+
+    return DocumentListResponse(
+        documents=[DocumentItem(**doc) for doc in docs]
+    )
 
 
 @app.post("/ask", response_model=AskResponse)

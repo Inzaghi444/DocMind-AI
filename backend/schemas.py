@@ -59,3 +59,15 @@ class ModelCard(BaseModel):
 class ModelListResponse(BaseModel):
     object: str = "list"
     data: list[ModelCard]
+
+
+class DocumentItem(BaseModel):
+    document_id: str
+    source_file: str
+    pages: int
+    chunks: int
+    uploaded_at: str
+
+
+class DocumentListResponse(BaseModel):
+    documents: list[DocumentItem]

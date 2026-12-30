@@ -29,11 +29,16 @@ type SourceItem = {
   snippet: string;
 };
 
-type DocInfo = {
-  id: string;
-  name: string;
+type DocumentItem = {
+  document_id: string;
+  source_file: string;
   pages: number;
   chunks: number;
+  uploaded_at: string;
+};
+
+type DocumentListResponse = {
+  documents: DocumentItem[];
 };
 
 type AskState = "idle" | "loading" | "done" | "error";
@@ -92,6 +97,78 @@ function newId(): string {
 
 function formatCount(n: number): string {
   return n.toLocaleString("id-ID");
+}
+
+function formatDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime()) || d.getTime() === 0) return "—";
+  return d.toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+// Riwayat chat disimpan di localStorage per document_id (Opsi 3: chat lokal,
+// daftar dokumen dari backend).
+const CHAT_STORAGE_PREFIX = "docmind:chat:";
+const MAX_STORED_MESSAGES = 200;
+
+function chatStorageKey(documentId: string | null): string {
+  return `${CHAT_STORAGE_PREFIX}${documentId ?? "__no_doc__"}`;
+}
+
+function loadStoredMessages(documentId: string | null): Message[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(chatStorageKey(documentId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (m): m is Message =>
+          !!m &&
+          typeof m === "object" &&
+          typeof (m as Message).id === "string" &&
+          (((m as Message).role === "user") ||
+            (m as Message).role === "assistant") &&
+          typeof (m as Message).content === "string",
+      )
+      .map((m) => ({ ...m, state: m.state === "loading" ? "done" : m.state }))
+      .slice(-MAX_STORED_MESSAGES);
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredMessages(
+  documentId: string | null,
+  messages: Message[],
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    const key = chatStorageKey(documentId);
+    if (messages.length === 0) {
+      window.localStorage.removeItem(key);
+      return;
+    }
+    const slim = messages
+      .filter((m) => m.state !== "loading")
+      .slice(-MAX_STORED_MESSAGES);
+    window.localStorage.setItem(key, JSON.stringify(slim));
+  } catch {
+    // localStorage penuh / diblokir: riwayat tidak tersimpan, chat tetap jalan.
+  }
+}
+
+function clearStoredChat(documentId: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(chatStorageKey(documentId));
+  } catch {
+    // ignore
+  }
 }
 
 async function readJson<T>(res: Response): Promise<T | null> {
@@ -240,7 +317,9 @@ function Confetti({ run }: { run: boolean }) {
 export default function Page() {
   const [online, setOnline] = useState<boolean | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [doc, setDoc] = useState<DocInfo | null>(null);
+  const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
   const [uploadState, setUploadState] = useState<
     "idle" | "uploading" | "done" | "error"
   >("idle");
@@ -248,13 +327,12 @@ export default function Page() {
   const [deleting, setDeleting] = useState(false);
   const [confetti, setConfetti] = useState(false);
   const [question, setQuestion] = useState("");
-  const [messages, setMessages] = useState<Message[]>([]);
   const [askBusy, setAskBusy] = useState(false);
   const [highlight, setHighlight] = useState<{
     msgId: string;
     page: number;
   } | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -265,6 +343,11 @@ export default function Page() {
   const confettiTimer = useRef<number | null>(null);
   const confirmTimer = useRef<number | null>(null);
   const toastTimer = useRef<number | null>(null);
+  // Menandai riwayat chat sudah dimuat dari localStorage; mencegah effect
+  // penyimpan menimpa riwayat dengan state kosong sebelum hidrasi selesai.
+  const hydratedRef = useRef(false);
+
+  const selectedDoc = documents.find((d) => d.document_id === selectedDocId) ?? null;
 
   const checkStatus = useCallback(async (): Promise<void> => {
     try {
@@ -282,18 +365,50 @@ export default function Page() {
     }
   }, []);
 
+  const loadDocuments = useCallback(async (): Promise<DocumentItem[]> => {
+    try {
+      const res = await fetchWithTimeout(
+        `${API_BASE}/documents`,
+        { cache: "no-store" },
+        10_000,
+      );
+      const data = await readJson<DocumentListResponse>(res);
+      if (!res.ok || !data) return [];
+      setDocuments(data.documents ?? []);
+      return data.documents ?? [];
+    } catch {
+      return [];
+    }
+  }, []);
+
   useEffect(() => {
-    const kickoff = window.setTimeout(() => void checkStatus(), 0);
+    const kickoff = window.setTimeout(() => {
+      void checkStatus();
+      void loadDocuments();
+      // Hidrasi riwayat chat tanpa-dokumen setelah mount (hindari hydration
+      // mismatch SSR vs localStorage).
+      setMessages(loadStoredMessages(null));
+      hydratedRef.current = true;
+    }, 0);
     const interval = window.setInterval(() => void checkStatus(), 15_000);
     return () => {
       window.clearTimeout(kickoff);
       window.clearInterval(interval);
     };
-  }, [checkStatus]);
+  }, [checkStatus, loadDocuments]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
   }, [messages]);
+
+  // Simpan riwayat chat tiap kali berubah. Saat berpindah dokumen, `messages`
+  // dan `selectedDocId` di-update bersamaan di handler (lihat selectDocument)
+  // sehingga effect ini tidak pernah menulis riwayat ke dokumen yang salah.
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    if (messages.some((m) => m.state === "loading")) return;
+    saveStoredMessages(selectedDocId, messages);
+  }, [messages, selectedDocId]);
 
   useEffect(() => {
     return () => {
@@ -316,10 +431,10 @@ export default function Page() {
     toastTimer.current = window.setTimeout(() => setToast(null), 2400);
   }
 
-  function armDelete() {
-    setConfirmDelete(true);
+  function armDelete(documentId: string) {
+    setConfirmDelete(documentId);
     if (confirmTimer.current) window.clearTimeout(confirmTimer.current);
-    confirmTimer.current = window.setTimeout(() => setConfirmDelete(false), 3000);
+    confirmTimer.current = window.setTimeout(() => setConfirmDelete(null), 3000);
   }
 
   async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -345,18 +460,13 @@ export default function Page() {
         setUploadInfo(errorDetail(data, `HTTP ${res.status}`));
         return;
       }
-      setDoc({
-        id: data.document_id,
-        name: data.source_file,
-        pages: data.pages_extracted,
-        chunks: data.chunks_created,
-      });
       setUploadState("done");
       setUploadInfo(
         `${data.pages_extracted} halaman, ${formatCount(data.chunks_created)} chunk`,
       );
       celebrate();
-      await checkStatus();
+      await Promise.all([checkStatus(), loadDocuments()]);
+      selectDocument(data.document_id);
     } catch (err) {
       setUploadState("error");
       const aborted = err instanceof DOMException && err.name === "AbortError";
@@ -368,14 +478,14 @@ export default function Page() {
     }
   }
 
-  async function handleDelete() {
-    if (!doc || deleting) return;
+  async function handleDelete(documentId: string) {
+    if (deleting) return;
     if (confirmTimer.current) window.clearTimeout(confirmTimer.current);
-    setConfirmDelete(false);
+    setConfirmDelete(null);
     setDeleting(true);
     try {
       const res = await fetchWithTimeout(
-        `${API_BASE}/documents/${doc.id}`,
+        `${API_BASE}/documents/${documentId}`,
         { method: "DELETE" },
         30_000,
       );
@@ -386,19 +496,38 @@ export default function Page() {
         await checkStatus();
         return;
       }
-      setDoc(null);
+      clearStoredChat(documentId);
+      if (selectedDocId === documentId) {
+        setSelectedDocId(null);
+        setMessages(loadStoredMessages(null));
+        setHighlight(null);
+      }
       setUploadState("idle");
       setUploadInfo("");
       showToast(
         `Dokumen dihapus · ${data.deleted_chunks} chunk, ${data.deleted_files} file`,
       );
-      await checkStatus();
+      await Promise.all([checkStatus(), loadDocuments()]);
     } catch {
       setUploadState("error");
       setUploadInfo("Tidak dapat terhubung ke server.");
     } finally {
       setDeleting(false);
     }
+  }
+
+  function startNewChat() {
+    // Kosongkan state dulu; effect penyimpan akan menghapus key localStorage
+    // saat messages jadi array kosong (menghapus di sini bisa tertimpa effect).
+    setMessages([]);
+    setHighlight(null);
+  }
+
+  function selectDocument(documentId: string | null) {
+    if (documentId === selectedDocId) return;
+    setSelectedDocId(documentId);
+    setMessages(loadStoredMessages(documentId));
+    setHighlight(null);
   }
 
   function pickSuggestion(text: string) {
@@ -447,7 +576,7 @@ export default function Page() {
         body: JSON.stringify({
           question: q,
           top_k: 5,
-          document_id: doc?.id ?? null,
+          document_id: selectedDocId,
         }),
         signal: controller.signal,
       });
@@ -611,68 +740,6 @@ export default function Page() {
                 </div>
               )}
 
-              {doc && (
-                <div className="card anim-pop relative flex flex-col gap-2 p-3">
-                  <Confetti run={confetti} />
-                  <div className="flex items-start gap-2">
-                    <span className="mt-0.5 text-ink-2">
-                      <FileTextIcon size={16} />
-                    </span>
-                    <p
-                      className="min-w-0 flex-1 break-words text-[13px] font-medium leading-snug text-ink"
-                      title={doc.name}
-                    >
-                      {doc.name}
-                    </p>
-                    {!confirmDelete ? (
-                      <button
-                        type="button"
-                        onClick={armDelete}
-                        disabled={deleting || uploadState === "uploading"}
-                        className="btn btn-ghost -m-1 shrink-0 p-1.5 text-ink-3 hover:text-accent-ink disabled:opacity-50"
-                        aria-label={`Hapus dokumen ${doc.name}`}
-                        title="Hapus dokumen"
-                      >
-                        <TrashIcon size={16} />
-                      </button>
-                    ) : null}
-                  </div>
-                  {confirmDelete ? (
-                    <div className="anim-pop flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={handleDelete}
-                        disabled={deleting}
-                        className="btn btn-accent flex-1 whitespace-nowrap px-2 py-1 text-[11px] font-medium"
-                      >
-                        {deleting ? "Menghapus..." : "Hapus?"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setConfirmDelete(false);
-                          if (confirmTimer.current)
-                            window.clearTimeout(confirmTimer.current);
-                        }}
-                        disabled={deleting}
-                        className="btn btn-ghost px-2 py-1 text-[11px] text-ink-3"
-                      >
-                        Batal
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex items-center justify-between border-t border-hairline pt-2 font-mono text-[11px] text-ink-3">
-                      <span>{doc.pages} hlm</span>
-                      <span>{formatCount(doc.chunks)} chunk</span>
-                      <span className="inline-flex items-center gap-1 text-ok">
-                        <CheckIcon size={12} />
-                        siap
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
-
               {uploadState === "error" && (
                 <p
                   className="anim-shake flex items-start gap-1.5 rounded-lg border border-accent/30 bg-accent-soft px-2.5 py-2 text-xs leading-snug text-accent-ink"
@@ -680,6 +747,109 @@ export default function Page() {
                 >
                   <AlertIcon size={14} className="mt-0.5 shrink-0" />
                   <span className="break-words">{uploadInfo}</span>
+                </p>
+              )}
+
+              {documents.length > 0 ? (
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between font-mono text-[10px] text-ink-3">
+                    <span>tersimpan</span>
+                    <span className="tabular-nums">{documents.length}</span>
+                  </div>
+                  <ul className="flex flex-col gap-1.5">
+                    {documents.map((d) => {
+                      const active = selectedDocId === d.document_id;
+                      const confirming = confirmDelete === d.document_id;
+                      return (
+                        <li
+                          key={d.document_id}
+                          className={`anim-pop relative rounded-[10px] border-[1.5px] transition-[border-color,background-color,box-shadow] duration-150 ${
+                            active
+                              ? "border-hairline-strong bg-raised shadow-[2px_2px_0_var(--ink)]"
+                              : "border-hairline bg-surface hover:border-hairline-strong"
+                          }`}
+                        >
+                          {active && <Confetti run={confetti} />}
+                          {confirming ? (
+                            <div className="flex flex-col gap-1.5 p-2.5">
+                              <p
+                                className="break-words text-[12px] font-medium leading-snug text-ink"
+                                title={d.source_file}
+                              >
+                                {d.source_file}
+                              </p>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDelete(d.document_id)}
+                                  disabled={deleting}
+                                  className="btn btn-accent flex-1 whitespace-nowrap px-2 py-1 text-[11px] font-medium"
+                                >
+                                  {deleting ? "Menghapus..." : "Hapus?"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDelete(null);
+                                    if (confirmTimer.current)
+                                      window.clearTimeout(confirmTimer.current);
+                                  }}
+                                  disabled={deleting}
+                                  className="btn btn-ghost px-2 py-1 text-[11px] text-ink-3"
+                                >
+                                  Batal
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-start gap-1 p-2">
+                              <button
+                                type="button"
+                                onClick={() => selectDocument(d.document_id)}
+                                disabled={askBusy || uploadState === "uploading"}
+                                aria-pressed={active}
+                                className="flex min-w-0 flex-1 flex-col gap-0.5 text-left disabled:opacity-60"
+                                title={d.source_file}
+                              >
+                                <span className="line-clamp-2 break-words text-[12.5px] font-medium leading-snug text-ink">
+                                  {d.source_file}
+                                </span>
+                                <span className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] text-ink-3">
+                                  <span className="tabular-nums">{d.pages} hlm</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="tabular-nums">
+                                    {formatCount(d.chunks)} chunk
+                                  </span>
+                                </span>
+                                {active && (
+                                  <span className="inline-flex items-center gap-1 font-mono text-[10px] text-ok">
+                                    <CheckIcon size={11} />
+                                    aktif · {formatDate(d.uploaded_at)}
+                                  </span>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => armDelete(d.document_id)}
+                                disabled={
+                                  deleting || askBusy || uploadState === "uploading"
+                                }
+                                className="btn btn-ghost -m-0.5 shrink-0 p-1.5 text-ink-3 hover:text-accent-ink disabled:opacity-50"
+                                aria-label={`Hapus dokumen ${d.source_file}`}
+                                title="Hapus dokumen"
+                              >
+                                <TrashIcon size={14} />
+                              </button>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ) : (
+                <p className="rounded-lg border border-dashed border-hairline px-2.5 py-2 font-mono text-[10.5px] leading-snug text-ink-3">
+                  Belum ada dokumen tersimpan.
                 </p>
               )}
             </section>
@@ -728,15 +898,27 @@ export default function Page() {
           {/* Kolom percakapan */}
           <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-raised">
             <div className="flex h-12 shrink-0 items-center gap-2.5 border-b border-hairline px-4 sm:px-5">
-              {doc ? (
+              {selectedDoc ? (
                 <>
                   <FileTextIcon size={16} className="shrink-0 text-ink-2" />
                   <span className="truncate text-[13px] font-medium text-ink">
-                    {doc.name}
+                    {selectedDoc.source_file}
                   </span>
-                  <span className="ml-auto shrink-0 font-mono text-xs text-ink-3">
-                    {doc.pages} hlm · {formatCount(doc.chunks)} chunk
+                  <span className="ml-auto hidden shrink-0 font-mono text-xs text-ink-3 sm:inline">
+                    {selectedDoc.pages} hlm ·{" "}
+                    {formatCount(selectedDoc.chunks)} chunk
                   </span>
+                  {messages.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={startNewChat}
+                      disabled={askBusy}
+                      className="btn btn-ghost shrink-0 px-2 py-1 font-mono text-[11px] text-ink-3 disabled:opacity-50"
+                      title="Mulai percakapan baru (hapus riwayat chat dokumen ini)"
+                    >
+                      Chat baru
+                    </button>
+                  )}
                 </>
               ) : (
                 <>
@@ -744,7 +926,9 @@ export default function Page() {
                     Tanya jawab dokumen
                   </span>
                   <span className="ml-auto font-mono text-xs text-ink-3">
-                    belum ada dokumen
+                    {documents.length > 0
+                      ? "pilih dokumen di kiri"
+                      : "belum ada dokumen"}
                   </span>
                 </>
               )}
@@ -768,29 +952,41 @@ export default function Page() {
                 <UploadIcon />
                 {uploadState === "uploading" ? "Memproses..." : "Unggah PDF"}
               </label>
-              {doc && uploadState !== "uploading" && (
-                <div className="mt-2 flex items-center gap-2 font-mono text-[11px] text-ink-3">
-                  <span className="min-w-0 flex-1 truncate">{doc.name}</span>
-                  <span className="shrink-0 tabular-nums">
-                    {doc.pages} hlm · {formatCount(doc.chunks)} chunk
-                  </span>
-                  <button
-                    type="button"
-                    onClick={armDelete}
-                    disabled={deleting}
-                    className="btn btn-ghost -my-1 -mr-1 shrink-0 p-1.5 text-ink-3 hover:text-accent-ink disabled:opacity-50"
-                    aria-label={`Hapus dokumen ${doc.name}`}
-                    title="Hapus dokumen"
+              {documents.length > 0 && uploadState !== "uploading" && (
+                <div className="mt-2 flex items-center gap-1.5">
+                  <select
+                    value={selectedDocId ?? ""}
+                    onChange={(e) => selectDocument(e.target.value || null)}
+                    disabled={askBusy}
+                    aria-label="Pilih dokumen"
+                    className="min-w-0 flex-1 rounded-[10px] border-[1.5px] border-hairline-strong bg-surface px-2.5 py-2 text-xs text-ink focus:border-accent focus:outline-none disabled:opacity-60"
                   >
-                    <TrashIcon size={15} />
-                  </button>
+                    <option value="">— pilih dokumen —</option>
+                    {documents.map((d) => (
+                      <option key={d.document_id} value={d.document_id}>
+                        {d.source_file} · {d.pages} hlm
+                      </option>
+                    ))}
+                  </select>
+                  {selectedDoc && (
+                    <button
+                      type="button"
+                      onClick={() => armDelete(selectedDoc.document_id)}
+                      disabled={deleting}
+                      className="btn btn-ghost shrink-0 p-1.5 text-ink-3 hover:text-accent-ink disabled:opacity-50"
+                      aria-label={`Hapus dokumen ${selectedDoc.source_file}`}
+                      title="Hapus dokumen"
+                    >
+                      <TrashIcon size={15} />
+                    </button>
+                  )}
                 </div>
               )}
-              {confirmDelete && (
+              {confirmDelete && selectedDoc && (
                 <div className="anim-pop mt-2 flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={handleDelete}
+                    onClick={() => void handleDelete(selectedDoc.document_id)}
                     disabled={deleting}
                     className="btn btn-accent flex-1 whitespace-nowrap px-2 py-1.5 text-[11px] font-medium"
                   >
@@ -799,7 +995,7 @@ export default function Page() {
                   <button
                     type="button"
                     onClick={() => {
-                      setConfirmDelete(false);
+                      setConfirmDelete(null);
                       if (confirmTimer.current)
                         window.clearTimeout(confirmTimer.current);
                     }}
@@ -925,12 +1121,14 @@ export default function Page() {
                           />
                         </p>
 
-                        {m.sources && m.sources.length > 0 && (
-                          <div className="flex flex-col gap-1.5 border-t border-hairline pt-2.5">
-                            <span className="flex items-center gap-1.5 font-mono text-[11px] text-ink-3">
-                              <QuoteIcon size={14} />
-                              Sumber
-                            </span>
+                        {m.sources &&
+                          m.sources.length > 0 &&
+                          !/tidak ditemukan di dokumen/i.test(m.content) && (
+                            <div className="flex flex-col gap-1.5 border-t border-hairline pt-2.5">
+                              <span className="flex items-center gap-1.5 font-mono text-[11px] text-ink-3">
+                                <QuoteIcon size={14} />
+                                Sumber
+                              </span>
                             {m.sources.map((s, si) => {
                               const active =
                                 highlight?.msgId === m.id &&
@@ -998,10 +1196,7 @@ export default function Page() {
               {messages.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setMessages([]);
-                    setHighlight(null);
-                  }}
+                  onClick={startNewChat}
                   className="btn btn-ghost inline-flex px-2 py-2 text-ink-3"
                   aria-label="Reset percakapan"
                   title="Reset percakapan"

@@ -91,6 +91,45 @@ class DocMindRetriever:
                 self.collection.delete(ids=ids)
             return len(ids)
 
+    def list_documents(self) -> list[dict[str, Any]]:
+        """Ringkas semua dokumen yang tersimpan di collection.
+
+        Mengembalikan daftar `{document_id, source_file, pages, chunks}` diurutkan
+        berdasarkan nama file. `pages` = jumlah halaman unik yang punya chunk.
+        """
+        with self._lock:
+            res = self.collection.get(include=["metadatas"])
+        metas = res.get("metadatas") or []
+
+        stats: dict[str, dict[str, Any]] = {}
+        for meta in metas:
+            did = str(meta.get("document_id") or "")
+            if not did:
+                continue
+            item = stats.setdefault(
+                did,
+                {
+                    "document_id": did,
+                    "source_file": str(meta.get("source_file") or ""),
+                    "pages": set(),
+                    "chunks": 0,
+                },
+            )
+            item["chunks"] += 1
+            item["pages"].add(int(meta.get("page_number", 0)))
+
+        documents = [
+            {
+                "document_id": item["document_id"],
+                "source_file": item["source_file"],
+                "pages": len(item["pages"]),
+                "chunks": item["chunks"],
+            }
+            for item in stats.values()
+        ]
+        documents.sort(key=lambda d: (d["source_file"].casefold(), d["document_id"]))
+        return documents
+
     def retrieve(
         self,
         query: str,

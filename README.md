@@ -54,6 +54,7 @@ Buka `http://localhost:3000`.
 | --- | --- | --- |
 | GET | `/health` | Status, model, jumlah chunk di Chroma, serta `ollama: { reachable, model_available }` |
 | GET | `/v1/models` | Alias kompatibel OpenAI: daftar model Ollama (`{ object: "list", data: [{ id, object: "model", created, owned_by }] }`). Hanya daftar model; `/v1/chat/completions` tidak disediakan. Jika Ollama mati, berisi model default |
+| GET | `/documents` | Daftar semua dokumen tersimpan → `{ documents: [{ document_id, source_file, pages, chunks, uploaded_at }] }`. `uploaded_at` = mtime file PDF di `data/raw/` (ISO 8601 UTC), atau epoch 0 bila file sudah dihapus |
 | POST | `/ingest` | Upload `multipart/form-data` field `file` (`.pdf`, ≤ `DOCMIND_MAX_UPLOAD_MB`) |
 | POST | `/ask` | Body JSON `{ question, top_k?, document_id? }` → `{ answer, sources, model }` |
 | DELETE | `/documents/{document_id}` | Hapus chunk di Chroma + file raw/processed/chunks milik dokumen (`document_id` = 12 hex) |
@@ -69,6 +70,13 @@ Catatan perilaku:
 - Pertanyaan yang menyebut nomor halaman eksplisit (mis. "jelaskan halaman 20", "Apa isi halaman 4?", "ringkas halaman 1", "page 12", "hlm. 3", "p.4") untuk `document_id` tertentu dijawab dari **chunk halaman itu saja** (`extract_page_reference` + `_ask_page` di `src/generation/rag_chain.py`), bukan hasil retrieval semantik biasa yang bisa mengambil halaman lain. Bila user minta "detail"/"lebih lanjut" dan isi halaman minim (≤ 1 chunk), konteks diperluas dengan chunk halaman berikutnya (maks +2 halaman) agar model punya bahan. Bila halaman tidak ada isinya atau `document_id` tidak dikirim, kembali ke retrieval biasa.
 - Konteks prompt dipangkas otomatis agar muat dalam `num_ctx` (estimasi konservatif ~3 karakter/token).
 - **Batasan**: pertanyaan negatif ("Apa yang tidak dibahas?", "Topik apa yang tidak ada?") tidak didukung. Model hanya boleh menjawab dari konteks yang ada, jadi untuk menyatakan sesuatu *tidak* dibahas ia butuh pengetahuan luar (dilarang prompt) → wajar dijawab "Informasi tersebut tidak ditemukan di dokumen.". Karena itu saran pertanyaan di UI memakai bentuk positif ("Apa batasan penelitian?"), bukan negatif. Kalau nanti ingin mendukung, opsinya: konteks seluruh dokumen (mahal) atau jawaban heuristik berbasis daftar section.
+
+## Fitur UI: daftar dokumen & riwayat chat
+
+- **Daftar dokumen** di sidebar diambil dari `GET /documents`. Klik item untuk menjadikannya dokumen aktif (chat memakai `document_id` itu); tombol tempat sampah menghapus dokumen (konfirmasi 2 langkah) sekaligus menghapus riwayat chat lokalnya. Di layar kecil, pemilih dokumen berupa dropdown di bawah tombol unggah.
+- **Riwayat chat** disimpan di `localStorage` browser per dokumen dengan key `docmind:chat:<document_id>` (chat tanpa dokumen: `docmind:chat:__no_doc__`), maksimal 200 pesan terakhir per dokumen. Riwayat dimuat ulang saat dokumen dipilih/di-refresh; dokumen aktif terakhir tidak disimpan permanen (default tanpa dokumen).
+- Tombol **Chat baru** (header percakapan / ikon reset di composer) mengosongkan riwayat chat dokumen aktif.
+- Riwayat chat hanya ada di browser ini (tidak tersinkron antar perangkat); daftar dokumen dan isi vektor tetap di backend lokal.
 
 ## Test & Evaluasi
 

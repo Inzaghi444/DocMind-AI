@@ -425,6 +425,10 @@ class DocMindRAGChain:
 
         selected = _select_chunks(merged, self._context_char_budget(question))
         answer = self._generate_ollama(self._build_prompt(question, selected))
+        if is_refusal_answer(answer):
+            # Model menolak meski diberi konteks abstrak/pendahuluan; jangan tampilkan
+            # sumber yang tidak dipakai untuk menjawab.
+            return RAGResponse(answer=answer, sources=[], model=self.model)
         return RAGResponse(answer=answer, sources=selected, model=self.model)
 
     def _build_prompt(self, question: str, selected: list[RetrievedChunk]) -> str:
